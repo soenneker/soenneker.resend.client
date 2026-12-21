@@ -16,9 +16,15 @@ public sealed class ResendHttpClient : IResendHttpClient
 {
     private readonly IHttpClientCache _httpClientCache;
     private readonly IConfiguration _config;
-    private readonly string _cacheKey = $"{nameof(ResendHttpClient)}:{Guid.NewGuid():N}";
+    private static readonly string _prefix = nameof(ResendHttpClient) + ":" + System.Security.Cryptography.RandomNumberGenerator.GetHexString(16, lowercase: true);
+    private static long _nextId;
+    private readonly string _cacheKey = string.Create(_prefix.Length + 16, Interlocked.Increment(ref _nextId), static (buffer, id) =>
+    {
+        _prefix.AsSpan().CopyTo(buffer);
+        id.TryFormat(buffer[_prefix.Length..], out _, "x16");
+    });
 
-    private const string _prodBaseUrl = "https://api.resend.com/";
+    private static readonly Uri _prodBaseAddress = new("https://api.resend.com/");
 
     public ResendHttpClient(IHttpClientCache httpClientCache, IConfiguration config)
     {
@@ -28,17 +34,17 @@ public sealed class ResendHttpClient : IResendHttpClient
 
     public ValueTask<HttpClient> Get(CancellationToken cancellationToken = default)
     {
-        return _httpClientCache.Get(_cacheKey, (config: _config, baseUrl: _config["Resend:ClientBaseUrl"] ?? _prodBaseUrl), static state =>
+        return _httpClientCache.Get(_cacheKey, _config, static config =>
         {
-            var apiKey = state.config.GetStringStrict("Resend:ApiKey");
+            var apiKey = config.GetStringStrict("Resend:ApiKey");
 
             return new HttpClientOptions
             {
-                BaseAddress = new Uri(state.baseUrl),
+                BaseAddress = config["Resend:ClientBaseUrl"] is { } url ? new Uri(url) : _prodBaseAddress,
                 DefaultRequestHeaders = new Dictionary<string, string>
                 {
-                    {"Authorization", $"Bearer {apiKey}"},
-                    {"User-Agent", state.config["Resend:UserAgent"] ?? "Soenneker.Resend.Client"}
+                    {"Authorization", "Bearer " + apiKey},
+                    {"User-Agent", config["Resend:UserAgent"] ?? "Soenneker.Resend.Client"}
                 }
             };
         }, cancellationToken);
